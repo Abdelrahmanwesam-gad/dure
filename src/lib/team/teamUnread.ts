@@ -41,7 +41,7 @@ export interface TeamUnread {
 
 /** What every joined workspace holds for the person, each message counted
  * once. */
-export function teamUnreadCount(state: TeamClientState, nowMs: number): TeamUnread {
+export function teamUnreadCount(state: TeamClientState, nowMs: number, direct?: Map<string, number>): TeamUnread {
 	let channels = 0;
 	let agents = 0;
 	const unreadFrom = new Set<string>();
@@ -54,6 +54,7 @@ export function teamUnreadCount(state: TeamClientState, nowMs: number): TeamUnre
 			}
 			agents += unread;
 			if (unread === 0) continue;
+			direct?.set(listed.conversation.id, unread);
 			for (const party of listed.conversation.parties ?? []) {
 				const principal = people.get(party);
 				if (principal?.kind === "agent" && principal.agentId !== undefined) unreadFrom.add(principal.agentId);

@@ -71,7 +71,7 @@ const server = agentFixture({
 	},
 });
 
-async function spaces(unread: number, menu = true, muted = true) {
+async function spaces(unread: number, menu = true, muted = true, localUnread = 1) {
 	vi.useFakeTimers();
 	useWindowSidebarStore.setState({ tab: "spaces", open: true });
 	useStore.setState({ agents: [{ ...server, notificationsMuted: muted || undefined }] });
@@ -99,6 +99,7 @@ async function spaces(unread: number, menu = true, muted = true) {
 		resolve(answer: unknown): void;
 		reject(error: unknown): void;
 	}[] = [];
+	const localWatches: typeof watches = [];
 	const gap = {
 		answer: {
 			answer: "watched",
@@ -128,7 +129,7 @@ async function spaces(unread: number, menu = true, muted = true) {
 		if (args.operation === "watch") {
 			if (!args.body.cursor) return gap;
 			return new Promise((resolve, reject) => {
-				if (!here) watches.push({ resolve, reject });
+				(here ? localWatches : watches).push({ resolve, reject });
 			});
 		}
 		if (args.operation === "query") {
@@ -143,8 +144,8 @@ async function spaces(unread: number, menu = true, muted = true) {
 						agentId: here ? "local-agent" : "lead",
 					},
 				],
-				newest: { seq: here ? 1 : seq, atMs: 100, author: "p", text: "Done", files: 0 },
-				unread: here ? 1 : unread,
+				newest: { seq: here ? localUnread : seq, atMs: 100, author: "p", text: "Done", files: 0 },
+				unread: here ? localUnread : unread,
 				lastReadSeq: here ? 0 : seq - unread,
 			};
 			return { answer: { answer: "recent", with: { items: [row] } } };
@@ -165,9 +166,14 @@ async function spaces(unread: number, menu = true, muted = true) {
 				count || undefined,
 			]);
 		},
-		async report(next: number | "unreachable") {
+		async report(next: number | "unreachable", here = localUnread) {
 			await act(async () => {
 				if (!watches.length) await vi.advanceTimersByTimeAsync(1_000);
+				if (here !== localUnread) {
+					localUnread = here;
+					useTeamUnread.setState({ agents: here, direct: new Map([["dm", here]]) });
+					for (const watch of localWatches.splice(0)) watch.resolve(gap);
+				}
 				if (next !== "unreachable") {
 					seq += Math.max(0, next - unread);
 					unread = next;
@@ -239,16 +245,36 @@ describe("Work unread messages outside Work", () => {
 		counts(3);
 	});
 
-	it("counts a hidden conversation's unread words the same, here and on a server", async () => {
-		useTeamUnread.setState({ agents: 1, unreadFrom: ["local-agent"] });
-		const { counts } = await spaces(2);
-		counts(3);
+	it("leaves out hidden messages until the next message, here and on a server", async () => {
+		useTeamUnread.setState({ agents: 2, unreadFrom: ["local-agent"], direct: new Map([["dm", 2]]) });
+		const { counts, report } = await spaces(2, true, true, 2);
+		counts(4);
 		act(() => {
 			for (const row of readWorkConversationList().rows)
 				useWorkListChoices.setState((choices) => changeRow(choices, row, { operation: "hide" }));
 		});
 		expect(Object.keys(useWorkListChoices.getState().hidden)).toHaveLength(2);
+		expect(readWorkListedRows().rows).toHaveLength(0);
+		counts(0);
+		await report(3);
+		expect(readWorkListedRows().rows).toHaveLength(1);
 		counts(3);
+		await report(3, 3);
+		expect(readWorkListedRows().rows).toHaveLength(2);
+		counts(6);
+	});
+
+	it("counts a hidden agent again while it needs approval", async () => {
+		const { counts } = await spaces(2);
+		act(() => {
+			for (const row of readWorkConversationList().rows)
+				useWorkListChoices.setState((choices) => changeRow(choices, row, { operation: "hide" }));
+		});
+		counts(0);
+		act(() => useAgentAttention.setState({ displayStates: { lead: "blocked" } }));
+		counts(2);
+		act(() => useAgentAttention.setState({ displayStates: {} }));
+		counts(0);
 	});
 
 	it("works without a menu bar item and applies only the other window's matching read mark", async () => {

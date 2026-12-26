@@ -11,7 +11,10 @@ import { needYouOnly, sameTeamUnread, type TeamUnread } from "@/lib/team/teamUnr
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { agentKey, partyAgentId } from "@/lib/work/conversationList";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
+import { useWorkListChoices } from "@/lib/work/workListStore";
 import { waitingStarts } from "@/lib/work/workNeedsPerson";
+import { readWorkConversationList, readWorkNeedsPerson } from "@/lib/work/workRows";
+import { rowChoices } from "@/lib/work/workSections";
 import { useStore } from "@/store";
 
 let last: { inputs: readonly unknown[]; counted: TeamUnread } | undefined;
@@ -26,7 +29,8 @@ export function readWorkUnread(): TeamUnread {
 	const { rows, sources } = list.getState();
 	const { agents } = useStore.getState();
 	const { starts, waits } = useFailedStarts.getState();
-	const inputs = [team, rows, sources, agents, starts, waits];
+	const choices = useWorkListChoices.getState();
+	const inputs = [team, rows, sources, agents, starts, waits, choices.hidden, readWorkNeedsPerson()];
 	if (last && inputs.every((input, index) => input === last?.inputs[index])) return last.counted;
 	const told = new Set(team.unreadFrom.map((id) => agentKey(LOCAL_BACKEND_PROFILE, id)));
 	const toldByServers = new Set<string>();
@@ -34,9 +38,20 @@ export function readWorkUnread(): TeamUnread {
 	// computer's too. The workspace says so, and each counts once.
 	const counted = new Set<string>();
 	let unread = team.agents;
+	const hidden = new Set<string>();
+	if (Object.keys(choices.hidden).length) {
+		for (const row of readWorkConversationList(rows).rows) {
+			const { direct } = row;
+			if (!direct || !rowChoices(row, choices).hidden) continue;
+			hidden.add(direct.key);
+			if (direct.source.profile !== LOCAL_BACKEND_PROFILE) continue;
+			unread -= team.direct.get(direct.conversation) ?? 0;
+			told.delete(row.key);
+		}
+	}
 	for (const row of rows) {
 		const { profile } = row.source;
-		if (profile === LOCAL_BACKEND_PROFILE || row.unread === 0) continue;
+		if (profile === LOCAL_BACKEND_PROFILE || row.unread === 0 || hidden.has(row.key)) continue;
 		const workspace = list.workspaceOf(profile)?.organization;
 		if (workspace !== undefined && workspace === list.workspaceOf(LOCAL_BACKEND_PROFILE)?.organization) continue;
 		const conversation = `${workspace ?? profile}\n${row.conversation}`;
@@ -106,6 +121,9 @@ export function followWaitingCount(changed: () => void): () => void {
 		}
 	});
 	const stopTeam = useTeamUnread.subscribe(changed);
+	const stopChoices = useWorkListChoices.subscribe((state, previous) => {
+		if (state.hidden !== previous.hidden) changed();
+	});
 	// An exit counts while the person's message waits for its agent
 	// (`workNeedsPerson`): the conversations say when it does.
 	const stopDirect = directConversations().subscribe(changed);
@@ -119,6 +137,7 @@ export function followWaitingCount(changed: () => void): () => void {
 		stopApp();
 		stopAttention();
 		stopTeam();
+		stopChoices();
 		stopDirect();
 		stopWatch();
 		stopStarts();

@@ -8,9 +8,12 @@ import { nextCountChange, sameTeamUnread, type TeamUnread, teamUnreadCount } fro
 /** The longest a timer waits; a longer delay overflows and fires at once. */
 const LONGEST_TIMER_MS = 2 ** 31 - 1;
 
-const NONE: TeamUnread = { channels: 0, agents: 0, unreadFrom: [] };
+// Work can hide one conversation. Keep its contribution after notification
+// choices, even when a change between conversations leaves the total alone.
+type PublishedUnread = TeamUnread & { direct: ReadonlyMap<string, number> };
+const NONE: PublishedUnread = { channels: 0, agents: 0, unreadFrom: [], direct: new Map() };
 
-export const useTeamUnread = create<TeamUnread>(() => NONE);
+export const useTeamUnread = create<PublishedUnread>(() => NONE);
 
 /** Keeps `useTeamUnread` on what `store` holds, counted again also when a
  * mute ends, until the returned stop, which leaves nothing counted. */
@@ -19,8 +22,16 @@ export function publishTeamUnread(store: TeamClientStore): () => void {
 	const publish = () => {
 		const now = Date.now();
 		const state = store.getState();
-		const counted = teamUnreadCount(state, now);
-		if (!sameTeamUnread(useTeamUnread.getState(), counted)) useTeamUnread.setState(counted);
+		const direct = new Map<string, number>();
+		const counted = teamUnreadCount(state, now, direct);
+		const previous = useTeamUnread.getState();
+		if (
+			!sameTeamUnread(previous, counted) ||
+			previous.direct.size !== direct.size ||
+			[...direct].some(([id, count]) => previous.direct.get(id) !== count)
+		) {
+			useTeamUnread.setState({ ...counted, direct });
+		}
 		clearTimeout(muteEnds);
 		const next = nextCountChange(state, now);
 		muteEnds =
