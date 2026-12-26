@@ -1,0 +1,23 @@
+name: acct2-test
+on: { push: { branches: [acct2-ci-issue-4160] } }
+permissions: { contents: read }
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 3, persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: install
+        run: corepack pnpm install --frozen-lockfile
+      - name: before (fix reverted, new test must FAIL)
+        run: |
+          for f in src/lib/agents/waitingCount.ts src/lib/team/teamUnread.ts src/lib/team/teamUnreadStore.ts; do git show HEAD~2:$f > $f; done
+          if corepack pnpm exec vitest run --project src src/components/sidebar/WorkUnread.test.tsx -t "counts a hidden agent again while it needs approval"; then echo "UNEXPECTED PASS"; exit 1; else echo "FAILED AS EXPECTED"; fi
+          git checkout -- src/lib/agents/waitingCount.ts src/lib/team/teamUnread.ts src/lib/team/teamUnreadStore.ts
+      - name: after (with fix, new test must PASS)
+        run: corepack pnpm exec vitest run --project src src/components/sidebar/WorkUnread.test.tsx -t "counts a hidden agent again while it needs approval"
+      - name: package tests
+        run: corepack pnpm exec vitest run --project src src/components/sidebar/WorkUnread.test.tsx src/lib/agents/waitingCount.test.ts src/lib/agents/appIconBadge.test.ts src/lib/team/teamUnread.test.ts src/lib/team/teamUnreadStore.test.ts src/lib/work
